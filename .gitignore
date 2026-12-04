@@ -1,0 +1,47 @@
+# Dependencies
+node_modules/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Playwright output and browser state
+playwright-report/
+test-results/
+blob-report/
+playwright/.auth/
+
+# Coverage and test logs
+coverage/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Local archives and generated bundles
+*.zip
+*.zip.txt
+*.base64.txt
+allsaints-playwright-automation-stage-9oct.pdf
+
+# Operating-system files
+.DS_Store
+
+# k6 generated summaries
+performance/results/
+
+# Local stage request mappings and dedicated test accounts
+performance/k6/http/stage.local.json
+performance/k6/http/accounts.local.json
+
+# Browser performance mappings, accounts and private HAR captures
+performance/k6/browser/browser.local.json
+performance/k6/browser/browser-accounts.local.json
+performance/captures/
+
+# Legacy local secret paths (retained during suite migration)
+performance/k6/stage.local.json
+performance/k6/accounts.local.json
+performance/k6/browser.local.json
+performance/k6/browser-accounts.local.json

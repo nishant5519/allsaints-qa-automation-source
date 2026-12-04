@@ -1,0 +1,43 @@
+{
+  "name": "allsaints-playwright-automation",
+  "version": "1.0.0",
+  "description": "Playwright automation for the AllSaints beta purchase checkout flow.",
+  "private": true,
+  "scripts": {
+    "install:browsers": "playwright install chromium",
+    "test": "playwright test",
+    "test:smoke": "playwright test --project=chromium --grep @smoke --workers=2",
+    "test:headed": "playwright test --headed",
+    "test:debug": "playwright test --debug",
+    "report": "playwright show-report",
+    "perf:smoke": "node performance/k6/run.cjs smoke",
+    "perf:load": "node performance/k6/run.cjs load",
+    "perf:soak": "node performance/k6/run.cjs soak",
+    "perf:browse:smoke": "node performance/k6/http/browse-run.cjs smoke",
+    "perf:browse:load": "node performance/k6/http/browse-run.cjs load",
+    "perf:browse:soak": "node performance/k6/http/browse-run.cjs soak",
+    "perf:stress": "node performance/k6/run.cjs stress",
+    "perf:soak-observed": "node performance/k6/run.cjs soak-observed",
+    "perf:plan": "node performance/k6/run.cjs load --plan",
+    "perf:verify": "node --test performance/k6/http/*.test.cjs performance/k6/browser/*.test.cjs",
+    "perf:http:smoke": "node performance/k6/run.cjs smoke --engine=http",
+    "perf:http:load": "node performance/k6/run.cjs load --engine=http",
+    "perf:http:soak": "node performance/k6/run.cjs soak --engine=http",
+    "perf:http:stress": "node performance/k6/run.cjs stress --engine=http",
+    "perf:http:soak-observed": "node performance/k6/run.cjs soak-observed --engine=http",
+    "perf:browser:load": "node performance/k6/run.cjs load --engine=browser",
+    "perf:browser:soak": "node performance/k6/run.cjs soak --engine=browser",
+    "perf:browser:stress": "node performance/k6/run.cjs stress --engine=browser",
+    "perf:browser:soak-observed": "node performance/k6/run.cjs soak-observed --engine=browser",
+    "perf:browser:smoke": "node performance/k6/run.cjs smoke --engine=browser --browse",
+    "perf:browser:headed": "node performance/k6/run.cjs smoke --engine=browser --browse --headed",
+    "perf:browser:journeys": "node performance/k6/run.cjs smoke --engine=browser",
+    "perf:browser:plan": "node performance/k6/run.cjs load --engine=browser --plan",
+    "perf:capture": "node performance/k6/browser/capture.cjs",
+    "perf:browser:diagnose": "node performance/k6/browser/diagnose.cjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.54.1",
+    "dotenv": "^16.4.7"
+  }
+}
