@@ -1,0 +1,12 @@
+[
+  {
+    "id": "primary",
+    "emailEnv": "ALLSAINTS_EMAIL",
+    "passwordEnv": "ALLSAINTS_PASSWORD"
+  },
+  {
+    "id": "secondary",
+    "emailEnv": "ALLSAINTS_SECONDARY_EMAIL",
+    "passwordEnv": "ALLSAINTS_SECONDARY_PASSWORD"
+  }
+]

@@ -53,7 +53,7 @@ for ($index = $startIndex; $index -le $endIndex; $index++) {
     $module = $modules[$index]
     Write-Host "`n[$($index + 1)/$($modules.Count)] Running $($module.Name): $($module.Spec)" -ForegroundColor Yellow
 
-    & npx.cmd playwright test $module.Spec --project=chromium --workers=1
+    & npx.cmd playwright test $module.Spec --workers=1
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Module '$($module.Name)' failed (exit code $LASTEXITCODE). Later modules were not run. Review the Playwright report, then resume with -StartAt $($module.Name)."
         exit $LASTEXITCODE
