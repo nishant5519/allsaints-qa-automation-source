@@ -9,6 +9,7 @@ node_modules/
 # Playwright output and browser state
 playwright-report/
 test-results/
+/test-results/*
 blob-report/
 playwright/.auth/
 
@@ -23,25 +24,6 @@ yarn-error.log*
 *.zip
 *.zip.txt
 *.base64.txt
-allsaints-playwright-automation-stage-9oct.pdf
 
 # Operating-system files
 .DS_Store
-
-# k6 generated summaries
-performance/results/
-
-# Local stage request mappings and dedicated test accounts
-performance/k6/http/stage.local.json
-performance/k6/http/accounts.local.json
-
-# Browser performance mappings, accounts and private HAR captures
-performance/k6/browser/browser.local.json
-performance/k6/browser/browser-accounts.local.json
-performance/captures/
-
-# Legacy local secret paths (retained during suite migration)
-performance/k6/stage.local.json
-performance/k6/accounts.local.json
-performance/k6/browser.local.json
-performance/k6/browser-accounts.local.json
