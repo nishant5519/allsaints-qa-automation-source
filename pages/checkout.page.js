@@ -1,5 +1,7 @@
 const { expect } = require('@playwright/test');
 const { BasePage } = require('./base.page');
+const { waitForVisibleState } = require('../utils/ui-state');
+const { assertOrderPlacementAllowed } = require('../utils/order-safety');
 
 class CheckoutPage extends BasePage {
   async expectCheckoutEntryLoaded() {
@@ -12,18 +14,14 @@ class CheckoutPage extends BasePage {
   async chooseStandardDelivery() {
     const delivery = this.page.getByRole('region', { name: /^delivery$/i });
     const savedAddress = delivery.getByRole('button', { name: /^saved address$/i });
-    if (await savedAddress.isVisible()) {
-      await savedAddress.click();
-    }
     const standardRadio = delivery.getByRole('radio', { name: /standard delivery/i });
-    await expect(standardRadio.or(delivery.getByText(/standard delivery/i)).first()).toBeVisible({ timeout: 30000 });
-    const standardDelivery = this.page
-      .getByRole('radio', { name: /standard delivery/i })
-      .or(this.page.getByText(/standard delivery/i).first())
-      .first();
-    if (await standardDelivery.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await standardDelivery.click({ force: true });
-    }
+    const state = await waitForVisibleState({ savedAddress, standardDelivery: standardRadio }, {
+      timeout: 30000, message: 'Delivery must show the saved-address control or standard delivery'
+    });
+    if (state === 'savedAddress') await savedAddress.click();
+    await expect(standardRadio).toBeAttached({ timeout: 30000 });
+    await standardRadio.check();
+    await expect(standardRadio).toBeChecked();
 
     const proceedToPayment = this.page.getByRole('button', { name: /proceed to payment/i });
     await expect(proceedToPayment).toBeVisible({ timeout: 15000 });
@@ -31,10 +29,16 @@ class CheckoutPage extends BasePage {
       .toHaveAttribute('data-initialized', '1', { timeout: 30000 });
     await expect(proceedToPayment).toBeEnabled();
     await proceedToPayment.click();
-    await this.page.waitForLoadState('domcontentloaded').catch(() => undefined);
     await expect(this.page).toHaveURL(/\/checkout(?:-login)?(?:\/|\?|$)/i, { timeout: 30000 });
     await expect(this.page.getByRole('region', { name: /^payment$/i })).toBeVisible({ timeout: 30000 });
     await expect(this.page.getByRole('group', { name: /^billing address$/i })).toBeVisible({ timeout: 30000 });
+  }
+
+  async waitForDeliveryOrBilling() {
+    return waitForVisibleState({
+      billing: this.page.getByRole('group', { name: /^billing address$/i }),
+      delivery: this.page.getByRole('button', { name: /proceed to payment/i })
+    }, { timeout: 30000, message: 'Checkout must render the delivery controls or billing form' });
   }
 
   async expectSavedVisaVisible() {
@@ -45,18 +49,15 @@ class CheckoutPage extends BasePage {
   }
 
   async payWithSavedVisa(cvv, card, { preferNewCard = false } = {}) {
+    assertOrderPlacementAllowed(this.page.url());
+    if (preferNewCard && (!card?.number || !card?.expiry || !card?.holder)) {
+      throw new Error('New-card payment was requested. Set ALLSAINTS_CARD_NUMBER, ALLSAINTS_CARD_EXPIRY and ALLSAINTS_CARD_HOLDER; saved-card payment will not be substituted.');
+    }
     await expect(this.page.getByRole('region', { name: /payment/i })).toBeVisible();
     await expect(this.page.getByRole('group', { name: /billing address/i })).toBeVisible();
 
-    const savedVisaButton = this.page.getByRole('button', { name: /visa\s+\*+1111/i });
     const newCardRegion = this.page.getByRole('region', { name: /^credit\s*\/\s*debit card$/i });
-    await expect(savedVisaButton.or(newCardRegion).first()).toBeVisible({ timeout: 30000 });
-    const completeCardDetails = Boolean(card?.number && card?.expiry && card?.holder);
-    const useConfiguredCard = preferNewCard && completeCardDetails;
-    if (useConfiguredCard || (!(await savedVisaButton.isVisible()) && await newCardRegion.isVisible())) {
-      if (!card?.number || !card?.expiry || !card?.holder) {
-        throw new Error('No saved VISA is available. Set ALLSAINTS_CARD_NUMBER, ALLSAINTS_CARD_EXPIRY and ALLSAINTS_CARD_HOLDER.');
-      }
+    if (preferNewCard) {
       await expect(newCardRegion).toBeVisible({ timeout: 15000 });
       await this.fillNewCardField(newCardRegion, 'encryptedCardNumber', card.number);
       await this.fillNewCardField(newCardRegion, 'encryptedExpiryDate', card.expiry);
@@ -64,7 +65,7 @@ class CheckoutPage extends BasePage {
       await newCardRegion.getByRole('textbox', { name: /name on card/i }).fill(card.holder);
       const placeOrder = newCardRegion.getByRole('button', { name: /place order/i });
       await expect(placeOrder).toBeEnabled({ timeout: 30000 });
-      await placeOrder.click();
+      await this.submitOrder(placeOrder);
       return;
     }
     const savedVisaRegion = await this.selectSavedVisa();
@@ -73,31 +74,24 @@ class CheckoutPage extends BasePage {
 
     const placeOrderButton = savedVisaRegion.getByRole('button', { name: /place order/i });
     await expect(placeOrderButton).toBeEnabled({ timeout: 30000 });
-    await placeOrderButton.click();
+    await this.submitOrder(placeOrderButton);
   }
 
-  async selectSavedVisa() {
+  async submitOrder(button) {
+    // Recheck the actual document after payment setup in case it redirected.
+    assertOrderPlacementAllowed(this.page.url());
+    await button.click();
+  }
+
+  async selectSavedVisa({ timeout = 30000 } = {}) {
     const savedVisaButton = this.page.getByRole('button', { name: /visa\s+\*+1111/i });
     const savedVisaRegion = this.page.getByRole('region', { name: /visa\s+\*+1111/i });
 
-    if (await savedVisaRegion.isVisible({ timeout: 2000 }).catch(() => false)) {
-      return savedVisaRegion;
-    }
-
-    await expect(savedVisaButton).toBeVisible({ timeout: 15000 });
-    await savedVisaButton.scrollIntoViewIfNeeded();
-    await savedVisaButton.click({ force: true });
-
-    if (await savedVisaRegion.isVisible({ timeout: 5000 }).catch(() => false)) {
-      return savedVisaRegion;
-    }
-
-    const savedVisaRow = this.page
-      .locator('div, section, article, fieldset, label')
-      .filter({ hasText: /visa\s+\*+1111/i })
-      .first();
-    await savedVisaRow.click({ force: true });
-    await expect(savedVisaRegion).toBeVisible({ timeout: 15000 });
+    const state = await waitForVisibleState({ expandedSavedVisa: savedVisaRegion, savedVisaButton }, {
+      timeout, message: 'The requested saved Visa must be available; a new card will not be substituted'
+    });
+    if (state === 'savedVisaButton') await savedVisaButton.click();
+    await expect(savedVisaRegion).toBeVisible();
     return savedVisaRegion;
   }
 
@@ -112,47 +106,25 @@ class CheckoutPage extends BasePage {
   async fillSavedCardSecurityCode(savedVisaRegion, cvv) {
     await expect(savedVisaRegion).toBeVisible({ timeout: 15000 });
 
-    const normalInput = savedVisaRegion.locator(
-      'input:not([type="hidden"]):not([disabled])[autocomplete="cc-csc"], input:not([type="hidden"]):not([disabled])[name*="security" i], input:not([type="hidden"]):not([disabled])[id*="security" i], input:not([type="hidden"]):not([disabled])[name*="cvv" i], input:not([type="hidden"]):not([disabled])[id*="cvv" i]'
-    );
-
-    if (await normalInput.first().isVisible({ timeout: 3000 }).catch(() => false)) {
-      await this.typeSecurityCode(normalInput.first(), cvv);
-      return;
-    }
-
-    const iframes = savedVisaRegion.locator('iframe');
-    await expect(iframes.first()).toBeAttached({ timeout: 15000 });
-
-    const securityInputSelector = [
-      'input[data-fieldtype="encryptedSecurityCode"]',
-      'input[autocomplete="cc-csc"]',
-      'input[aria-label*="security" i]',
-      'input.js-iframe-input.input-field'
-    ]
-      .map((selector) => `${selector}:not([type="hidden"]):not([disabled]):not([aria-hidden="true"]):not(#shiftTabField):not(.autocomplete-field)`)
-      .join(', ');
-
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      const iframeCount = await iframes.count();
-
-      for (let index = 0; index < iframeCount; index += 1) {
-        const frameInput = iframes
-          .nth(index)
-          .contentFrame()
-          .locator(securityInputSelector)
-          .first();
-
-        if (await frameInput.isVisible({ timeout: 500 }).catch(() => false)) {
-          await this.typeSecurityCode(frameInput, cvv);
-          return;
+    const normalInput = savedVisaRegion.locator('input[autocomplete="cc-csc"]:not([type="hidden"])')
+      .filter({ visible: true }).first();
+    let input;
+    await expect.poll(async () => {
+      if (await normalInput.isVisible()) {
+        input = normalInput;
+      } else {
+        for (const iframe of await savedVisaRegion.locator('iframe').all()) {
+          const field = iframe.contentFrame()
+            .locator('input[data-fieldtype="encryptedSecurityCode"]:not([type="hidden"])');
+          if (await field.isVisible()) {
+            input = field;
+            break;
+          }
         }
       }
-
-      await this.page.waitForTimeout(500);
-    }
-
-    throw new Error('Could not find a visible saved Visa security code input in the payment iframe.');
+      return Boolean(input);
+    }, { timeout: 15000, message: 'A visible saved-card security-code field must load' }).toBe(true);
+    await this.typeSecurityCode(input, cvv);
   }
 
   async typeSecurityCode(input, cvv) {
@@ -161,20 +133,19 @@ class CheckoutPage extends BasePage {
     await input.fill('');
     await input.pressSequentially(cvv, { delay: 75 });
     await expect(input).toHaveValue(cvv, { timeout: 5000 });
-    await input.press('Tab').catch(() => {});
-    await this.page.waitForTimeout(1000);
+    await input.press('Tab');
   }
 
   async expectOrderConfirmation(email) {
     await expect.poll(async () => {
       if (/\/orderconfirmation\//i.test(this.page.url())) return 'confirmed';
       const paymentError = this.page.getByRole('alert').filter({ hasText: /payment has been unsuccessful/i });
-      if (await paymentError.isVisible().catch(() => false)) return 'declined';
+      if (await paymentError.isVisible()) return 'declined';
       return '';
     }, { timeout: 60000, message: 'Checkout should confirm the order or show a payment result' })
       .not.toBe('');
     const paymentError = this.page.getByRole('alert').filter({ hasText: /payment has been unsuccessful/i });
-    if (await paymentError.isVisible().catch(() => false)) {
+    if (await paymentError.isVisible()) {
       throw new Error(`Staging declined the configured card: ${(await paymentError.innerText()).trim()}`);
     }
     await expect(this.page).toHaveURL(/\/orderconfirmation\//i);

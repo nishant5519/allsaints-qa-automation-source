@@ -1,353 +1,227 @@
 const { expect } = require('@playwright/test');
-const confirmedUkContexts = new WeakSet();
-const countryPromptGuards = new WeakSet();
+
+const overlayHandlers = new WeakMap();
 
 class BasePage {
   constructor(page) {
     this.page = page;
-    this.page.addInitScript(() => {
-      if (window.top !== window) return;
-      if (window.__allsaintsPopupObserverInstalled) return;
-      window.__allsaintsPopupObserverInstalled = true;
-      const removeMarketingPopup = () => {
-        [...document.querySelectorAll('[role="dialog"], .m-email_subscribe_popup')]
-          .filter((dialog) => /10% off your first order/i.test(dialog.textContent || ''))
-          .forEach((dialog) => dialog.remove());
-      };
-      const observe = () => {
-        new MutationObserver(removeMarketingPopup).observe(document.documentElement, { childList: true, subtree: true });
-        removeMarketingPopup();
-      };
-      if (document.documentElement) observe();
-      else document.addEventListener('DOMContentLoaded', observe, { once: true });
-    });
   }
 
   async expectStorefrontAccessible() {
     const challenge = this.page.getByText(/please help us confirm you.re not a robot/i);
-    if (await challenge.isVisible()) {
-      try {
-        await expect(challenge).toBeHidden({ timeout: 15000 });
-      } catch (error) {
-        if (this.page.isClosed()) throw error;
-        // A successful challenge can navigate while the assertion is polling.
-        // Confirm it is still present before classifying this as a block.
-        if (!(await challenge.isVisible())) {
-          await expect(this.page.getByRole('banner').first()).toBeVisible({ timeout: 15000 });
-          return;
+    await expect(challenge, 'Staging must allow the automation runner through its access policy')
+      .toBeHidden({ timeout: 15000 });
+  }
+
+  async closeDialog(dialog, { control, name = 'Dialog', timeout = 15000 } = {}) {
+    await expect(dialog, `${name} must be open before closing`).toBeVisible({ timeout });
+    const close = (control || dialog.getByRole('button', { name: /close|cancel/i })
+      .or(dialog.locator('[aria-label*="close" i], [title*="close" i], button.b-dialog-close')))
+      .filter({ visible: true }).first();
+    await expect(close, `${name} must provide its Close or Cancel control`).toBeVisible({ timeout });
+    await close.click({ timeout });
+    await expect(dialog, `${name} must close after using its control`).toBeHidden({ timeout });
+  }
+
+  cookieButton() {
+    return this.page.locator('#onetrust-accept-btn-handler');
+  }
+
+  countryDialog() {
+    return this.page.locator('.m-country_selector.m-opened');
+  }
+
+  marketingDialog() {
+    return this.page.getByRole('dialog').filter({ hasText: /10% off your first order/i }).last();
+  }
+
+  async registerOverlayHandlers() {
+    if (overlayHandlers.has(this.page)) return;
+    const entries = new Map([
+      ['cookies', { locator: this.cookieButton(), dismiss: () => this.dismissCookies() }],
+      ['marketing', { locator: this.marketingDialog(), dismiss: () => this.dismissMarketingDialog() }],
+      ['country', {
+        // A welcome dialog can remain open beneath a size/bag dialog.
+        // Closing that background dialog also closes the storefront's top dialog.
+        locator: this.page.locator('body:not(:has(.b-dialog:not(.m-country_selector) [role="dialog"].m-top_dialog:visible)) .m-country_selector.m-opened'),
+        dismiss: () => this.dismissUnexpectedCountryDialog()
+      }]
+    ]);
+    overlayHandlers.set(this.page, entries);
+    for (const entry of entries.values()) {
+      entry.handler = async () => {
+        entry.running = true;
+        try {
+          await entry.dismiss();
+          if (entry.recover) await entry.recover();
+        } finally {
+          entry.running = false;
         }
-        throw new Error('Staging storefront is blocked by Cloudflare human verification. Ask the staging administrator to allow the automation runner through the test environment security policy. No storefront assertion can run until access is restored.', { cause: error });
-      }
+      };
+      await this.page.addLocatorHandler(entry.locator, entry.handler);
     }
+  }
+
+  // An explicit dismissal must not be intercepted by its own automatic handler.
+  // Other overlay handlers remain available while this action runs.
+  async withOverlayHandlerPaused(name, action) {
+    const entry = overlayHandlers.get(this.page)?.get(name);
+    if (!entry || entry.running || entry.paused) return action();
+    entry.paused = true;
+    await this.page.removeLocatorHandler(entry.locator);
+    try {
+      return await action();
+    } finally {
+      if (!this.page.isClosed()) await this.page.addLocatorHandler(entry.locator, entry.handler);
+      entry.paused = false;
+    }
+  }
+
+  async withOverlayRecovery(name, recover, action) {
+    const entry = overlayHandlers.get(this.page)?.get(name);
+    if (!entry) return action();
+    const previous = entry.recover;
+    entry.recover = recover;
+    try {
+      return await action();
+    } finally {
+      entry.recover = previous;
+    }
+  }
+
+  async withOverlayHandlersPaused(names, action) {
+    if (!names.length) return action();
+    const [name, ...remaining] = names;
+    return this.withOverlayHandlerPaused(name, () => this.withOverlayHandlersPaused(remaining, action));
+  }
+
+  async dismissCookies() {
+    const accept = this.cookieButton();
+    await expect(accept).toBeVisible();
+    await accept.click();
+    await expect(this.page.locator('#onetrust-banner-sdk')).toBeHidden();
+    await expect(this.page.locator('.onetrust-pc-dark-filter')).toBeHidden();
   }
 
   async acceptCookiesIfVisible() {
-    await this.expectStorefrontAccessible();
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await this.page.waitForTimeout(400);
-      const acceptAllButton = this.page.locator('#onetrust-accept-btn-handler:visible').first().or(
-        this.page.locator('button:visible').filter({ hasText: /accept all/i }).first()
-      ).first();
+    await this.withOverlayHandlerPaused('cookies', async () => {
+      await this.expectStorefrontAccessible();
+      if (await this.cookieButton().isVisible()) await this.dismissCookies();
+    });
+  }
 
-      if (await acceptAllButton.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await acceptAllButton.click({ force: true }).catch(() => undefined);
-      } else {
-        await this.page.evaluate(() => {
-          const button = [...document.querySelectorAll('button')].find((candidate) => {
-            const style = window.getComputedStyle(candidate);
-            const rect = candidate.getBoundingClientRect();
-            return /accept all/i.test(candidate.textContent || '') && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
-          });
-          button?.click();
-        }).catch(() => undefined);
-      }
+  async hasUKLocale() {
+    if (!/^https?:/.test(this.page.url())) return false;
+    const cookies = await this.page.context().cookies(this.page.url());
+    const localeCookie = cookies.find(cookie => cookie.name === 'GlobalE_Data');
+    if (!localeCookie) return false;
+    const locale = JSON.parse(decodeURIComponent(localeCookie.value));
+    return locale.countryISO === 'GB' && locale.currencyCode === 'GBP';
+  }
 
-      const cookieDialog = this.page.getByRole('dialog').filter({ hasText: /we use cookies to personalise/i }).first();
-      if (!(await cookieDialog.isVisible({ timeout: 800 }).catch(() => false))) break;
+  async expectUKLocale({ timeout = 30000 } = {}) {
+    await expect.poll(() => this.hasUKLocale(), {
+      timeout, message: 'Country confirmation must persist UK/GBP locale'
+    }).toBe(true);
+    await expect(this.page).not.toHaveURL(/\/us(?:\/|$)/i);
+  }
+
+  async dismissUnexpectedCountryDialog() {
+    await this.expectCountryDialogReady();
+    if (await this.hasUKLocale()) {
+      await this.closeDialog(this.countryDialog(), { name: 'Confirmed-country welcome' });
+      return;
     }
-
-    if (await this.page.locator('.onetrust-pc-dark-filter, #onetrust-banner-sdk, #onetrust-pc-sdk').count()) {
-      await this.page.evaluate(() => {
-        document
-          .querySelectorAll('.onetrust-pc-dark-filter, #onetrust-banner-sdk, #onetrust-pc-sdk')
-          .forEach((element) => element.remove());
-      });
-    }
+    await this.dismissCountryDialog('United Kingdom');
   }
 
   async selectUnitedKingdom() {
-    await this.acceptCookiesIfVisible();
-    const context = this.page.context();
-    const dialog = this.page.locator('.m-country_selector.m-opened');
-    if (confirmedUkContexts.has(context) && !/\/us(?:\/|$)/i.test(this.page.url()) && !(await dialog.isVisible())) return;
-    const cookies = await this.page.context().cookies(this.page.url());
-    const ukConfirmed = cookies.some(cookie => {
-      if (cookie.name !== 'GlobalE_Data') return false;
-      try {
-        const value = JSON.parse(decodeURIComponent(cookie.value));
-        return value.countryISO === 'GB' && value.currencyCode === 'GBP';
-      } catch { return false; }
-    }) && cookies.some(cookie => cookie.name === 'welcomeMatCookie' && cookie.value === 'true');
-    if (ukConfirmed && !/\/us(?:\/|$)/i.test(this.page.url()) && !(await dialog.isVisible())) {
-      confirmedUkContexts.add(context);
-      return;
-    }
-    if (!(await dialog.isVisible())) {
-      const countryControl = this.page.getByRole('button', { name: /(?:GB|US)\s*\/|united kingdom|united states/i })
-        .or(this.page.getByRole('link', { name: /(?:GB|US)\s*\//i })).first();
-      await expect(countryControl).toBeVisible();
-      await countryControl.click();
-    }
-    await this.confirmCountryIfVisible({ country: 'United Kingdom' });
-    await expect(this.page).not.toHaveURL(/\/us(?:\/|$)/i);
-    await this.page.context().addCookies([{
-      name: 'welcomeMatCookie', value: 'true', url: new URL('/', this.page.url()).href
-    }]);
-    confirmedUkContexts.add(context);
-  }
-
-  async suppressRepeatCountryPrompt() {
-    const context = this.page.context();
-    if (!confirmedUkContexts.has(context)) throw new Error('Confirm UK/GBP before enabling the session country-prompt guard');
-    if (countryPromptGuards.has(context)) return;
-    // Account tests use a fixed UK market. After real UI confirmation, hide
-    // only repeat welcome prompts; do not bypass initial market selection.
-    // This is test-side UI suppression, not a storefront persistence fix.
-    const install = () => {
-      const apply = () => {
-        if (/^\/us(?:\/|$)/i.test(location.pathname)) return;
-        let style = document.getElementById('pw-confirmed-country');
-        if (!style) {
-          style = document.createElement('style');
-          style.id = 'pw-confirmed-country';
-          style.textContent = '.m-country_selector { display: none !important; pointer-events: none !important; }';
-          document.documentElement.appendChild(style);
-        }
-      };
-      if (document.documentElement) apply();
-      else document.addEventListener('DOMContentLoaded', apply, { once: true });
-    };
-    await context.addInitScript(install);
-    await this.page.evaluate(install);
-    countryPromptGuards.add(context);
-  }
-
-  async confirmCountryIfVisible({ timeout = 8000, country = this.preferredCountry } = {}) {
-    const countryDialog = this.page.locator('.m-country_selector.m-opened');
-    const confirmButton = countryDialog
-      .locator('form[name="country-selector"] button[type="submit"], button[type="submit"]')
-      .filter({ hasText: /confirm/i })
-      .first()
-      .or(countryDialog.getByRole('button', { name: /^confirm$/i }).first())
-      .first();
-
-    const welcomeDialog = this.page.getByRole('dialog').filter({ hasText: /welcome to allsaints|shopping in (united kingdom|united states)/i }).first();
-    const activeDialog = (await countryDialog.isVisible({ timeout }).catch(() => false))
-      ? countryDialog
-      : welcomeDialog;
-
-    if (await activeDialog.isVisible({ timeout }).catch(() => false)) {
-      const localeForm = activeDialog.locator('form[name="country-selector"]');
-      await expect(localeForm).toHaveAttribute('data-initialized', '1', { timeout: 30000 });
+    await this.withOverlayHandlerPaused('country', async () => {
       await this.acceptCookiesIfVisible();
-      const activeConfirm = activeDialog.getByRole('button', { name: /^confirm$/i }).first().or(confirmButton).first();
-      const waitForLocaleControls = async () => {
-        // The form can initialize before its nested buttons/select widgets.
-        // Clicking a not-yet-bound Confirm button silently does nothing.
-        await expect.poll(async () => activeDialog.locator('[data-widget]').evaluateAll(elements =>
-          elements.every(element => element.getAttribute('data-initialized') === '1')
-        ), { timeout: 30000, message: 'Country dialog controls must initialize before confirmation' }).toBe(true);
-        await expect(activeConfirm).toBeEnabled();
-      };
-      await waitForLocaleControls();
-      if (country) {
-        const countrySelect = activeDialog.getByRole('combobox', { name: /country/i });
+      const dialog = this.countryDialog();
+      const welcomeConfirmed = (await this.page.context().cookies(this.page.url()))
+        .some(cookie => cookie.name === 'welcomeMatCookie' && cookie.value === 'true');
+      if (welcomeConfirmed && await this.hasUKLocale() && !/^\/us(?:\/|$)/i.test(new URL(this.page.url()).pathname)) {
+        if (await dialog.isVisible()) await this.closeDialog(dialog, { name: 'Confirmed-country welcome' });
+      } else {
+        const control = this.page.getByRole('button', { name: /(?:GB|US)\s*\/\s*[£$]/i });
+        await expect(dialog.or(control).filter({ visible: true }).first()).toBeVisible();
+        if (!(await dialog.isVisible())) await control.click();
+        await expect(dialog).toBeVisible();
+        await this.dismissCountryDialog('United Kingdom');
+      }
+      await this.expectUKLocale();
+    });
+  }
+
+  async expectCountryDialogReady() {
+    const dialog = this.countryDialog();
+    await expect(dialog).toBeVisible();
+    await expect.poll(() => dialog.evaluate(element => {
+      for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+        if (ancestor.hasAttribute('data-widget') && ancestor.getAttribute('data-initialized') !== '1') return false;
+      }
+      return true;
+    }), { timeout: 30000, message: 'The country dialog owner must initialize before confirmation' }).toBe(true);
+    const form = dialog.locator('form[name="country-selector"]');
+    await expect(form).toHaveAttribute('data-initialized', '1', { timeout: 30000 });
+    await expect.poll(() => dialog.locator('[data-widget]').evaluateAll(elements =>
+      elements.every(element => element.getAttribute('data-initialized') === '1')
+    ), { timeout: 30000, message: 'Country controls must initialize before confirmation' }).toBe(true);
+  }
+
+  async dismissCountryDialog(country = 'United Kingdom', { timeout = 30000 } = {}) {
+    const dialog = this.countryDialog();
+    await this.expectCountryDialogReady();
+    await this.acceptCookiesIfVisible();
+    if (country) {
+      const countrySelect = dialog.getByRole('combobox', { name: /country/i });
+      if ((await countrySelect.locator('option:checked').innerText()).trim() !== country) {
         await countrySelect.selectOption({ label: country });
-        await expect(countrySelect.locator('option:checked')).toHaveText(country);
-        const currency = activeDialog.getByRole('combobox', { name: /currency/i });
-        await currency.selectOption('GBP');
-        await expect(currency.locator('option:checked')).toContainText(/pound|GBP|£/i);
       }
-      if (await activeConfirm.isVisible({ timeout: 5000 }).catch(() => false)) {
-        await activeConfirm.click();
-      } else {
-        await activeDialog.evaluate((dialog) => {
-          const button = [...dialog.querySelectorAll('button')].find((candidate) => /confirm/i.test(candidate.textContent || ''));
-          button?.click();
-        });
+      await expect(countrySelect.locator('option:checked')).toHaveText(country);
+      const currency = dialog.getByRole('combobox', { name: /currency/i });
+      if (await currency.inputValue() !== 'GBP') await currency.selectOption('GBP');
+      await expect(currency).toHaveValue('GBP');
+    }
+    const confirm = dialog.getByRole('button', { name: /^confirm$/i });
+    await expect(confirm).toBeEnabled();
+    let navigated = false;
+    const onNavigation = frame => { if (frame === this.page.mainFrame()) navigated = true; };
+    this.page.on('framenavigated', onNavigation);
+    try {
+      await confirm.click();
+      await expect.poll(async () => navigated || !(await dialog.isVisible()), {
+        timeout, message: 'Confirm must close the country dialog or complete the locale navigation'
+      }).toBe(true);
+      if (navigated) await this.page.waitForLoadState('domcontentloaded');
+      await this.expectUKLocale({ timeout });
+      if (navigated) {
+        // A locale redirect can render a new welcome dialog in the new document.
+        // The chosen UK/GBP locale must be persisted before closing that new dialog.
+        if (await dialog.isVisible()) await this.closeDialog(dialog, { name: 'Post-confirmation welcome' });
       }
-      // Allow the asynchronous locale change to finish before retrying. Native
-      // form submission races the storefront handler and can reopen the modal.
-      try {
-        await expect(activeDialog).toBeHidden({ timeout: 10000 });
-      } catch (error) {
-        await this.expectStorefrontAccessible();
-        if (await activeDialog.isVisible()) {
-          // Reinitialize a stuck locale widget once. Keep the same URL and
-          // verify the real dialog closes instead of deleting its DOM node.
-          await this.page.reload({ waitUntil: 'domcontentloaded' });
-          await this.acceptCookiesIfVisible();
-        }
-        if (await activeDialog.isVisible()) {
-          await expect(activeDialog.locator('form[name="country-selector"]'))
-            .toHaveAttribute('data-initialized', '1', { timeout: 30000 });
-          await waitForLocaleControls();
-          await activeDialog.getByRole('button', { name: /^confirm$/i }).click();
-        }
-      }
-      if (await this.page.locator('body').innerText().then((text) => /^\s*\{[\s\S]*Page-SetLocale/.test(text)).catch(() => false)) {
-        await this.page.goto('/', { waitUntil: 'domcontentloaded' });
-      }
-      await expect(activeDialog).toBeHidden({ timeout: 15000 });
+      await expect(dialog, 'Country confirmation must leave the page usable').toBeHidden({ timeout: 15000 });
+    } finally {
+      this.page.off('framenavigated', onNavigation);
     }
   }
 
-  async waitForCountryOverlayToClear() {
-    if (await this.page.locator('.m-country_selector.m-opened').isVisible()) {
-      await this.confirmCountryIfVisible();
-    }
-    await expect(this.page.locator('.m-country_selector.m-opened')).toBeHidden({ timeout: 15000 });
+  async confirmCountryIfVisible({ country = this.preferredCountry } = {}) {
+    await this.withOverlayHandlerPaused('country', async () => {
+      if (await this.countryDialog().isVisible()) await this.dismissCountryDialog(country);
+    });
   }
 
-  async handleLoginEntryPopups() {
-    await this.acceptCookiesIfVisible();
-    await this.confirmCountryIfVisible({ timeout: 20000 });
-    await this.waitForCountryOverlayToClear();
-    await this.page.waitForTimeout(1000);
-    await this.confirmCountryIfVisible({ timeout: 3000 });
-    await this.waitForCountryOverlayToClear();
-    await this.acceptCookiesIfVisible();
-    await this.closeFirstOrderPopupIfVisible();
-  }
-
-  async closeFirstOrderPopupIfVisible() {
-    const popup = this.page.locator('.m-email_subscribe_popup').filter({ hasText: /10% off your first order/i }).first();
-    const explicitCloseButton = this.page.locator('.m-email_subscribe_popup button.b-dialog-close').first();
-    const genericPopup = this.page.getByRole('dialog').filter({ hasText: /10% off your first order/i }).last();
-    const genericCloseButton = genericPopup.getByRole('button', { name: /close/i }).first();
-
-    if (await genericPopup.isVisible({ timeout: 3000 }).catch(() => false)) {
-      const popupButton = genericPopup.locator('button').first();
-      if (await popupButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await popupButton.click({ force: true });
-      } else if (await genericCloseButton.isVisible({ timeout: 1000 }).catch(() => false)) {
-        await genericCloseButton.click({ force: true });
-      } else {
-        const box = await genericPopup.boundingBox();
-        if (box) await this.page.mouse.click(box.x + box.width - 70, box.y + 75);
-      }
-      await expect(genericPopup).toBeHidden({ timeout: 3000 }).catch(async () => {
-        await this.page.evaluate(() => {
-          [...document.querySelectorAll('[role="dialog"]')]
-            .filter((dialog) => /10% off your first order/i.test(dialog.textContent || ''))
-            .forEach((dialog) => dialog.remove());
-          document.querySelectorAll('.onetrust-pc-dark-filter').forEach((element) => element.remove());
-        }).catch(() => undefined);
-      });
-      return;
-    }
-
-    if (await explicitCloseButton.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await explicitCloseButton.click({ force: true });
-      await expect(explicitCloseButton).toBeHidden({ timeout: 10000 }).catch(() => undefined);
-      return;
-    }
-
-    if (await popup.isVisible({ timeout: 5000 }).catch(() => false)) {
-      const closeButton = this.page
-        .locator(
-          '[aria-label*="close" i], [title*="close" i], .b-dialog-close, .b-dialog_close, .b-modal_close, button, [role="button"]'
-        )
-        .filter({ hasText: /^(\u00d7|x)?$/i })
-        .first();
-
-      if (await closeButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await closeButton.click({ force: true });
-        await expect(popup).toBeHidden({ timeout: 10000 }).catch(() => undefined);
-        return;
-      }
-
-      const glyphClose = this.page.getByText(/^[x\u00d7]$/i).last();
-      if (await glyphClose.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await glyphClose.click({ force: true });
-        await expect(popup).toBeHidden({ timeout: 10000 }).catch(() => undefined);
-        return;
-      }
-
-      const modalRect = await this.page.evaluate(() => {
-        const candidates = [...document.querySelectorAll('body *')]
-          .filter((element) => /10% off your first order/i.test(element.textContent || ''))
-          .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-          .filter(({ rect }) => rect.width > 500 && rect.height > 300)
-          .sort((left, right) => left.rect.width * left.rect.height - right.rect.width * right.rect.height);
-
-        const candidate = candidates[0]?.rect;
-        return candidate
-          ? { x: candidate.x, y: candidate.y, width: candidate.width, height: candidate.height }
-          : null;
-      });
-
-      if (modalRect) {
-        await this.page.mouse.click(modalRect.x + modalRect.width - 36, modalRect.y + 36);
-        await expect(popup).toBeHidden({ timeout: 10000 }).catch(() => undefined);
-        return;
-      }
-
-      const closedByDom = await this.page.evaluate(() => {
-        const textElement = [...document.querySelectorAll('body *')].find((element) =>
-          /10% off your first order/i.test(element.textContent || '') && element.children.length > 0
-        );
-
-        let container = textElement;
-        for (let level = 0; container && level < 8; level += 1, container = container.parentElement) {
-          const buttons = [...container.querySelectorAll('button, [role="button"], a')].filter((button) => {
-            const style = window.getComputedStyle(button);
-            const rect = button.getBoundingClientRect();
-            return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
-          });
-
-          if (buttons.length) {
-            const containerRect = container.getBoundingClientRect();
-            const closeButton = buttons.find((button) => {
-              const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.textContent || ''}`;
-              return /close|dismiss|^\s*[x\u00d7]\s*$/i.test(label);
-            }) || buttons.find((button) => {
-              const rect = button.getBoundingClientRect();
-              return rect.x > containerRect.x + containerRect.width * 0.7 && rect.y < containerRect.y + containerRect.height * 0.25;
-            });
-
-            if (!closeButton) {
-              return false;
-            }
-
-            closeButton.click();
-            return true;
-          }
-        }
-
-        return false;
-      });
-
-      if (closedByDom) {
-        await expect(popup).toBeHidden({ timeout: 10000 }).catch(() => undefined);
-        return;
-      }
-
-      await this.page.keyboard.press('Escape');
-      await expect(popup).toBeHidden({ timeout: 5000 }).catch(() => undefined);
-    }
-  }
-
-  async handleEntryPopups() {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (this.page.isClosed()) return;
-      await this.acceptCookiesIfVisible();
-      await this.confirmCountryIfVisible();
-      await this.closeFirstOrderPopupIfVisible();
-    }
+  async dismissMarketingDialog() {
+    const dialog = this.marketingDialog();
+    await expect(dialog).toBeVisible();
+    const close = dialog.getByRole('button', { name: /close|dismiss/i })
+      .or(dialog.locator('button.b-dialog-close')).first();
+    await expect(close, 'The first-order offer must provide a usable Close control').toBeVisible();
+    await close.click();
+    await expect(dialog).toBeHidden();
   }
 }
 
-module.exports = {
-  BasePage
-};
+module.exports = { BasePage };

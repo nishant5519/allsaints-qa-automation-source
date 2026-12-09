@@ -1,5 +1,6 @@
 const { expect } = require('@playwright/test');
 const { BasePage } = require('./base.page');
+const { waitForVisibleState } = require('../utils/ui-state');
 
 class CartPage extends BasePage {
   async prepareMerchandiseCheckout() {
@@ -17,7 +18,7 @@ class CartPage extends BasePage {
 
   getLineItem(productName) {
     return this.page
-      .getByRole('row', { name: new RegExp(productName, 'i') })
+      .getByRole('row').filter({ has: this.page.getByRole('heading').filter({ hasText: productName }) })
       .first();
   }
 
@@ -55,8 +56,10 @@ class CartPage extends BasePage {
     // Desktop/mobile minus controls share the menu action's data-tau value.
     // Select a visible confirmation trigger, never the combined selector.
     const removeButton = lineItem.locator('[data-ref="buttonSingleItem"]:visible').first();
-    if (!(await removeButton.isVisible())) {
-      await lineItem.locator('[data-tau="cart_product_toggleopt"]:visible').first().click();
+    const optionsMenu = lineItem.locator('[data-tau="cart_product_toggleopt"]:visible').first();
+    const state = await waitForVisibleState({ singleItemRemoval: removeButton, optionsMenu });
+    if (state === 'optionsMenu') {
+      await optionsMenu.click();
       const directRemove = lineItem.locator('button[data-event-click="removeCartItemBypassingModal"]:visible').first();
       await expect(directRemove).toBeVisible();
       await directRemove.click();
@@ -84,7 +87,7 @@ class CartPage extends BasePage {
   async expandPromoCode() {
     const promoToggle = this.page.getByText(/add a promo code/i).first();
     await expect(promoToggle).toBeVisible({ timeout: 15000 });
-    await promoToggle.click({ force: true });
+    await promoToggle.click();
   }
 
   async expectPromoCodeInputVisible() {
@@ -95,26 +98,15 @@ class CartPage extends BasePage {
   }
 
   async secureCheckout() {
-    await this.handleEntryPopups();
     const secureCheckoutAction = this.page
       .getByRole('link', { name: /^secure checkout$/i })
       .or(this.page.getByRole('button', { name: /^secure checkout$/i }))
       .or(this.page.getByRole('link', { name: /^checkout$/i }))
-      .or(this.page.getByText(/^secure checkout$/i))
-      .first();
+      .filter({ visible: true }).first();
 
     await expect(secureCheckoutAction).toBeVisible({ timeout: 30000 });
     await secureCheckoutAction.scrollIntoViewIfNeeded();
-    try {
-      await secureCheckoutAction.click({ timeout: 30000, noWaitAfter: true });
-    } catch (error) {
-      const country = this.page.locator('.m-country_selector.m-opened');
-      if (!(await country.isVisible())) throw error;
-      await this.confirmCountryIfVisible();
-      await this.waitForCountryOverlayToClear();
-      await secureCheckoutAction.click();
-    }
-    await this.page.waitForLoadState('domcontentloaded').catch(() => undefined);
+    await secureCheckoutAction.click();
     await expect(this.page).toHaveURL(/\/checkout(?:-login)?(?:\/|\?|$)/, { timeout: 30000 });
   }
 }

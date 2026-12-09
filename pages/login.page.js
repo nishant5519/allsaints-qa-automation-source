@@ -1,10 +1,9 @@
 const { expect } = require('@playwright/test');
+const { withCustomerSignIn } = require('../utils/sign-in-lease');
 const { BasePage } = require('./base.page');
-const signedInCustomers = new WeakMap();
 
 class LoginPage extends BasePage {
   async expectSignInFormVisible() {
-    await this.handleLoginEntryPopups();
     await this.ensureLoginFormVisible();
     await expect(this.page.locator('#dwfrm_login_email')).toBeVisible();
     await expect(this.page.locator('#dwfrm_login_password')).toBeVisible();
@@ -12,71 +11,62 @@ class LoginPage extends BasePage {
   }
 
   async openCreateAccount() {
-    await this.handleLoginEntryPopups();
-    await this.waitForCountryOverlayToClear();
-    const expectRegistrationReady = async () => {
-      await expect(this.page.locator('[data-widget="tabs"]')).toHaveAttribute('data-initialized', '1', { timeout: 20000 });
-      await expect(this.page.locator('#button-register')).toHaveAttribute('data-initialized', '1', { timeout: 10000 });
-    };
-    try {
-      await expectRegistrationReady();
-    } catch (error) {
-      await this.expectStorefrontAccessible();
-      await this.page.reload({ waitUntil: 'domcontentloaded' });
-      await this.handleLoginEntryPopups();
-      await expectRegistrationReady();
-    }
-    const createAccount = this.page.getByRole('tab', { name: /create an account/i }).first().or(
-      this.page.getByRole('link', { name: /create an account/i }).first()
-    ).or(
-      this.page.locator('a[href*="register" i], a[href*="create" i]').first()
-    );
-
-    if (await createAccount.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await createAccount.click();
-    } else {
-      await this.page.goto('/login/#register', { waitUntil: 'domcontentloaded' });
-    }
-    await this.handleLoginEntryPopups();
-    const panel = this.page.getByRole('tabpanel', { name: /create an account/i });
-    try {
-      await expect(panel).toBeVisible({ timeout: 5000 });
-    } catch (error) {
-      await this.expectStorefrontAccessible();
-      if (!(await panel.isVisible())) {
-        const tab = this.page.getByRole('tab', { name: /create an account/i });
-        await expect(tab).toBeVisible();
-        await tab.click();
-      }
-      await expect(panel).toBeVisible({ timeout: 15000 });
-    }
+    await expect(this.page.locator('[data-widget="tabs"]')).toHaveAttribute('data-initialized', '1');
+    const createAccount = this.page.getByRole('tab', { name: /create an account/i });
+    await expect(createAccount).toBeVisible();
+    await expect(createAccount).toHaveAttribute('data-initialized', '1');
+    await createAccount.click();
+    await expect(this.page.getByRole('tabpanel', { name: /create an account/i })).toBeVisible();
   }
 
-  async ensureSignedIn(email, password) {
-    const context = this.page.context();
-    // Reuse confirmed authentication unless the storefront redirects to login.
-    if (signedInCustomers.get(context) === email.toLowerCase()
-      && !/\/login(?:\/|\?|#|$)/i.test(this.page.url())) return;
+  async ensureSignedIn(email, password, { readOnly = false } = {}) {
     await this.page.goto('/account/', { waitUntil: 'domcontentloaded' });
-    await this.handleEntryPopups();
     await expect(this.page).toHaveURL(/\/(?:account|login)(?:\/|\?|#|$)/i);
     if (/\/login(?:\/|\?|#|$)/i.test(this.page.url())) {
       await this.signIn(email, password);
     } else {
       await this.expectAccountLanding();
+      const actual = await this.customerEmail();
+      if (actual.toLowerCase() !== email.toLowerCase()) {
+        if (readOnly) throw new Error('Read-only setup found a different customer; refusing to sign out or replace that session.');
+        await this.signOut();
+        await this.signIn(email, password);
+      }
     }
-    signedInCustomers.set(context, email.toLowerCase());
+    await this.expectSignedInAs(email);
   }
 
   async signIn(email, password) {
-    signedInCustomers.delete(this.page.context());
-    await this.submitCredentials(email, password);
-    await this.expectAccountLanding();
-    signedInCustomers.set(this.page.context(), email.toLowerCase());
+    await withCustomerSignIn({ email, password }, this.page.url(), async () => {
+      const response = await this.submitCredentials(email, password);
+      if (!response.ok()) {
+        const id = response.headers()['x-dw-request-base-id'];
+        const correlation = id && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? ` Request ID: ${id}.` : '';
+        throw new Error(`The storefront sign-in endpoint returned HTTP ${response.status()}.${correlation} No login retry was attempted.`);
+      }
+      await this.expectAccountLanding();
+      await this.expectSignedInAs(email);
+    });
+  }
+
+  async customerEmail() {
+    const details = this.page.getByRole('region', { name: /^my details$/i });
+    await expect(details).toBeVisible();
+    await expect(details, 'The account must finish rendering its customer email')
+      .toContainText(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    const text = await details.innerText();
+    const email = text.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+    if (!email) throw new Error('The account overview must identify the signed-in customer email.');
+    return email;
+  }
+
+  async expectSignedInAs(email) {
+    await expect.poll(() => this.customerEmail(), {
+      message: 'The signed-in customer must match the configured test account'
+    }).toMatch(new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'));
   }
 
   async signOut() {
-    signedInCustomers.delete(this.page.context());
     const signOut = this.page.getByRole('link', { name: /sign out|log out/i }).first().or(
       this.page.getByRole('button', { name: /sign out|log out/i }).first()
     ).or(
@@ -84,7 +74,7 @@ class LoginPage extends BasePage {
     );
 
     await expect(signOut).toBeVisible({ timeout: 15000 });
-    await signOut.click({ force: true });
+    await signOut.click();
     await expect(this.page).toHaveURL(/\/login|\/account/i, { timeout: 30000 });
   }
 
@@ -94,13 +84,9 @@ class LoginPage extends BasePage {
   }
 
   async submitWithoutPassword(email) {
-    await this.handleLoginEntryPopups();
-    await this.waitForCountryOverlayToClear();
     await this.ensureLoginFormVisible();
     await this.page.locator('#dwfrm_login_email').fill(email);
     await this.page.locator('#dwfrm_login_password').fill('');
-    await this.waitForCountryOverlayToClear();
-    await this.acceptCookiesIfVisible();
     await this.page.locator('form[name="login-form"]').getByRole('button', { name: /^sign in$/i }).click();
   }
 
@@ -113,19 +99,20 @@ class LoginPage extends BasePage {
   }
 
   async submitCredentials(email, password) {
-    await this.handleLoginEntryPopups();
-    await this.waitForCountryOverlayToClear();
     await this.ensureLoginFormVisible();
-    if (this.preferredCountry === 'United Kingdom') {
-      await this.selectUnitedKingdom();
-      await this.ensureLoginFormVisible();
-      await expect(this.page).not.toHaveURL(/\/us(?:\/|$)/i);
-    }
+    const form = this.page.locator('form[name="login-form"]');
+    const action = new URL(await form.getAttribute('action'), this.page.url());
+    if (action.origin !== new URL(this.page.url()).origin) throw new Error('The sign-in form must submit to the current storefront.');
     await this.page.locator('#dwfrm_login_email').fill(email);
     await this.page.locator('#dwfrm_login_password').fill(password);
-    await this.waitForCountryOverlayToClear();
-    await this.acceptCookiesIfVisible();
-    await this.page.locator('form[name="login-form"]').getByRole('button', { name: /^sign in$/i }).click();
+    const [response] = await Promise.all([
+      this.page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return response.request().method() === 'POST' && url.origin === action.origin && url.pathname === action.pathname;
+      }),
+      form.getByRole('button', { name: /^sign in$/i }).click()
+    ]);
+    return response;
   }
 
   async expectAccountLanding() {
@@ -136,6 +123,12 @@ class LoginPage extends BasePage {
       if (await rejected.isVisible()) {
         throw new Error('Sign-in rejected by the storefront. Verify the configured test credentials belong to the current country storefront: ' + new URL(this.page.url()).pathname);
       }
+      const technicalError = this.page.getByRole('alert').filter({
+        hasText: /for technical reasons|request could not be handled|temporarily unavailable/i
+      });
+      if (await technicalError.isVisible()) {
+        throw new Error('The storefront returned a technical error during sign-in; no account assertions have run.');
+      }
       await this.expectStorefrontAccessible();
       return /\/account(?:\/|\?)/i.test(this.page.url());
     }, { timeout: 30000, message: 'Sign-in must reach the authenticated account page' }).toBe(true);
@@ -143,22 +136,11 @@ class LoginPage extends BasePage {
   }
 
   async ensureLoginFormVisible() {
-    const emailInput = this.page.locator('#dwfrm_login_email');
-
-    if (await emailInput.isVisible({ timeout: 5000 }).catch(() => false)) {
-      return;
-    }
-
-    await this.page.goto('/login/#login', { waitUntil: 'domcontentloaded' }).catch(async (error) => {
-      if (!String(error.message).includes('ERR_ABORTED')) {
-        throw error;
-      }
-    });
-    await this.handleLoginEntryPopups();
-    await expect(emailInput).toBeVisible({ timeout: 15000 });
+    await expect(this.page.locator('form[name="login-form"][data-widget="loginForm"]'),
+      'The login form must initialize before credentials are entered').toHaveAttribute('data-initialized', '1', { timeout: 15000 });
+    await expect(this.page.locator('#dwfrm_login_email'),
+      'The sign-in action must open the login form').toBeVisible({ timeout: 15000 });
   }
 }
 
-module.exports = {
-  LoginPage
-};
+module.exports = { LoginPage };

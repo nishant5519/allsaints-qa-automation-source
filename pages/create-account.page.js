@@ -18,7 +18,6 @@ class CreateAccountPage extends BasePage {
   }
 
   async expectFormVisible() {
-    await this.handleLoginEntryPopups();
     await expect(this.accountPanel).toBeVisible();
     await expect(this.firstName).toBeVisible();
     await expect(this.lastName).toBeVisible();
@@ -45,10 +44,8 @@ class CreateAccountPage extends BasePage {
   }
 
   async expectAccountCreated() {
-    await this.page.waitForURL(/\/account(?:\/|\?|$)/i, { timeout: 30000 }).catch(() => undefined);
-    const accountHeading = this.page.getByRole('heading', { name: /account dashboard|my account|welcome/i }).first();
-    const accountUrl = /\/account(?:\/|\?|$)/i.test(this.page.url());
-    if (!accountUrl) await expect(accountHeading).toBeVisible({ timeout: 15000 });
+    await expect(this.page).toHaveURL(/\/account(?:\/|\?|$)/i, { timeout: 30000 });
+    await expect(this.page.getByRole('heading', { name: /account overview|account dashboard/i })).toBeVisible();
   }
 }
 
