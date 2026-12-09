@@ -1,10 +1,11 @@
 const { test, expect } = require('../../fixtures/shared-test');
+const { randomUUID } = require('crypto');
 const { HomePage } = require('../../pages/home.page');
 const { LoginPage } = require('../../pages/login.page');
 const { CreateAccountPage } = require('../../pages/create-account.page');
 
 test.describe('AllSaints create account', () => {
-  test('opens registration, creates an account with marketing opt-in, and verifies sign-in', async ({ page }) => {
+  test('opens registration, creates an account with marketing opt-in, and verifies sign-in', { tag: '@destructive' }, async ({ page }) => {
     test.setTimeout(180000);
     const homePage = new HomePage(page);
     const loginPage = new LoginPage(page);
@@ -24,7 +25,7 @@ test.describe('AllSaints create account', () => {
     await expect(page.getByRole('button', { name: /^continue with google$/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /^continue with apple$/i })).toBeVisible();
 
-    const email = process.env.ALLSAINTS_NEW_ACCOUNT_EMAIL || `playwright-${Date.now()}@example.com`;
+    const email = process.env.ALLSAINTS_NEW_ACCOUNT_EMAIL || `pw-${randomUUID().replace(/-/g, '')}@example.com`;
     const password = 'AllsaintsTest!2026';
     await createAccountPage.fillForm({
       firstName: 'Playwright',

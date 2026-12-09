@@ -1,15 +1,16 @@
 const { test, expect } = require('../../fixtures/shared-test');
 const { HomePage } = require('../../pages/home.page');
 const { LoginPage } = require('../../pages/login.page');
-const { getRequiredEnv } = require('../../utils/env');
 
 test.describe('AllSaints login', () => {
-  test('signs in after checking password visibility, remember me, and password recovery', async ({ page }) => {
+  test.use({ accountRequired: true, autoSignIn: false });
+
+  test('signs in after checking password visibility, remember me, and password recovery', async ({ page, account }) => {
     test.setTimeout(120000);
     const homePage = new HomePage(page);
     const loginPage = new LoginPage(page);
-    const email = getRequiredEnv('ALLSAINTS_EMAIL');
-    const password = getRequiredEnv('ALLSAINTS_PASSWORD');
+    const email = account.email;
+    const password = account.password;
 
     // Visit Sign in once and keep all sign-in checks on this page.
     await homePage.goto();
@@ -42,15 +43,7 @@ test.describe('AllSaints login', () => {
     const recovery = page.getByRole('dialog').filter({ hasText: /reset|recover|forgot/i }).last();
     await expect(recovery).toBeVisible();
     await expect(recovery.locator('input[type="email"]')).toBeVisible();
-    const closeRecovery = recovery.getByRole('button', { name: /close|cancel/i }).first().or(
-      recovery.locator('[aria-label*="close" i], .b-dialog-close, .b-dialog_close').first()
-    ).first();
-    if (await closeRecovery.isVisible({ timeout: 1500 }).catch(() => false)) {
-      await closeRecovery.click();
-    } else {
-      await page.keyboard.press('Escape');
-    }
-    await expect(recovery).toBeHidden();
+    await loginPage.closeDialog(recovery, { name: 'Password recovery' });
     await expect(page.locator('#dwfrm_login_email')).toBeVisible();
 
     await page.locator('form[name="login-form"]')

@@ -1,52 +1,23 @@
 const { test, expect } = require('../../fixtures/shared-test');
 const { CartPage } = require('../../pages/cart.page');
-const { ProductDetailPage } = require('../../pages/product-detail.page');
-const { ProductListingPage } = require('../../pages/product-listing.page');
 
 
 async function openCart(page) {
   const cartPage = new CartPage(page);
   await page.goto('/cart/', { waitUntil: 'domcontentloaded' });
-  await cartPage.handleEntryPopups();
-  await cartPage.acceptCookiesIfVisible();
-  await page.evaluate(() => {
-    document.querySelectorAll('.onetrust-pc-dark-filter, #onetrust-banner-sdk, #onetrust-pc-sdk').forEach((element) => element.remove());
-  });
-  await cartPage.confirmCountryIfVisible({ timeout: 3000 });
-  await cartPage.closeFirstOrderPopupIfVisible();
-  if (!/^\/cart\/?$/.test(new URL(page.url()).pathname)) {
-    await page.goto('/cart/', { waitUntil: 'domcontentloaded' });
-    await cartPage.handleEntryPopups();
-  }
   await expect(page).toHaveURL(/\/cart(?:\/|\?|$)/i);
   await expect(page.getByRole('heading', { name: /shopping bag/i })).toBeVisible({ timeout: 30000 });
 
-  if (await page.getByText(/your shopping bag is empty/i).isVisible({ timeout: 3000 }).catch(() => false)) {
-    const productPage = new ProductDetailPage(page);
-    await page.goto('/women/dresses', { waitUntil: 'domcontentloaded' });
-    await productPage.handleEntryPopups();
-    await productPage.acceptCookiesIfVisible();
-    await productPage.confirmCountryIfVisible({ timeout: 5000 });
-    await productPage.closeFirstOrderPopupIfVisible();
-    await new ProductListingPage(page).openProduct('Beril Silk-Blend Maxi Dress');
-    await productPage.handleEntryPopups();
-    await productPage.selectSize('10');
-    await productPage.addToBag();
-    await productPage.viewBagFromAddedToBagModal();
-    await expect(page).toHaveURL(/\/cart(?:\/|\?|$)/i);
-    await expect(page.getByText(/your shopping bag is empty/i)).toBeHidden({ timeout: 30000 });
-    await expect(page.locator('main img').first()).toBeVisible({ timeout: 30000 });
-  }
+  await expect(page.getByText(/your shopping bag is empty/i)).toBeHidden();
   return cartPage;
 }
 
 test.describe('AllSaints shopping bag happy path', () => {
+  test.beforeEach(async ({ testCart }) => {});
   test('displays the shopping bag and cart item', async ({ page }) => {
     await openCart(page);
     await expect(page.getByText(/item/i).first()).toBeVisible();
     await expect(page.locator('main img').first()).toBeVisible();
-    // Existing staging carts may contain other products; validate a real
-    // product row instead of requiring a specific seeded dress to be present.
     const item = page.getByRole('row').filter({ has: page.getByRole('heading') }).first();
     await expect(item).toBeVisible();
     await expect(item.getByRole('spinbutton').first()).toBeVisible();
@@ -69,9 +40,10 @@ test.describe('AllSaints shopping bag happy path', () => {
     const item = page.locator('[role="row"], [data-tau*="cart-item" i], .b-cart_product').filter({ has: page.locator('img') }).first();
     const quantity = item.getByRole('spinbutton').first().or(item.locator('input[type="number"]').first());
     await expect(quantity).toBeVisible();
-    await quantity.fill('2');
-    await quantity.press('Tab');
-    await expect(quantity).toHaveValue('2');
+    await updateQuantity(page, item, 2, async () => {
+      await quantity.fill('2');
+      await quantity.press('Tab');
+    });
   });
 
   test('opens the promo code section', async ({ page }) => {
@@ -85,7 +57,7 @@ test.describe('AllSaints shopping bag happy path', () => {
     await openCart(page);
     const giftCard = page.getByText(/buy a gift card/i).first();
     await expect(giftCard).toBeVisible();
-    await giftCard.click({ force: true });
+    await giftCard.click();
     await expect(page.getByText(/select amount|enter amount/i).first()).toBeVisible();
     await expect(page.getByRole('button', { name: /add to bag/i }).last()).toBeVisible();
   });
@@ -103,52 +75,20 @@ test.describe('AllSaints shopping bag happy path', () => {
   });
 });
 
-const products = {
-  save: { id: '5063975084128', name: /harlow viscose mini slip dress/i, size: '8' },
-  remove: { id: '5063975089406', name: /sierra shearling coat/i, size: 'M' }
-};
 const rowFor = (page, product) => page.getByRole('row').filter({
-  has: page.getByRole('heading', { name: product.name })
+  has: page.getByRole('heading', { name: product.name, exact: true })
 });
 const quantityOf = row => row.getByRole('spinbutton').filter({ visible: true });
 const stepperOf = row => row.locator('[data-widget="inputStepper"]:visible');
 
 async function openActionCart(page) {
   await page.goto('/cart/', { waitUntil: 'domcontentloaded' });
-  await new CartPage(page).handleEntryPopups();
   await expect(page.getByRole('heading', { name: /^shopping bag$/i })).toBeVisible();
 }
 
-async function ensureProduct(page, product) {
+async function seededProduct(page, product) {
   const row = rowFor(page, product);
-  if (await row.count()) {
-    await expect(row, 'Use one existing line for the requested product').toHaveCount(1);
-    return row;
-  }
-  await page.goto('/search/?q=' + product.id, { waitUntil: 'domcontentloaded' });
-  const details = page.getByRole('region', { name: 'Product details', exact: true });
-  const tile = page.locator('main .b-product_tile').first();
-  await expect.poll(async () => await details.isVisible() || await tile.isVisible(), {
-    message: 'Product-ID search should open a PDP or display a result'
-  }).toBe(true);
-  if (!(await details.isVisible())) {
-    await page.goto(await tile.locator('a[href*=".html"]').first().getAttribute('href'), {
-      waitUntil: 'domcontentloaded'
-    });
-  }
-  await expect(details.getByRole('heading', { level: 1 })).toHaveText(product.name);
-  const pdp = new ProductDetailPage(page);
-  await pdp.handleEntryPopups();
-  // SKU search can redirect to the parent PDP with no size selected.
-  // Wait for either state before deciding whether a size selection is needed.
-  const selectSize = page.getByRole('button', { name: /^select size$/i }).first();
-  const addToBag = page.getByRole('button', { name: /^add to bag$/i }).filter({ visible: true }).first();
-  await expect(selectSize.or(addToBag).first()).toBeVisible();
-  if (await selectSize.isVisible()) await pdp.selectSize(product.size);
-  await expect(addToBag).toBeVisible();
-  await pdp.addToBag();
-  await pdp.viewBagFromAddedToBagModal();
-  await expect(row).toHaveCount(1);
+  await expect(row, 'The fixture must supply exactly one line for this product').toHaveCount(1);
   return row;
 }
 
@@ -214,27 +154,27 @@ async function openMinusConfirmation(page, row) {
 }
 
 test.describe('AllSaints cart quantity and item actions', () => {
-  test.beforeEach(async ({ page }) => {
+  test.use({ cartSeed: 'actions' });
+  test.beforeEach(async ({ page, testCart }) => {
     test.setTimeout(180000);
-    // Reuse the worker's current session; cart actions do not require login.
     await openActionCart(page);
   });
 
-  test('increases a product quantity by two using the plus icon', async ({ page }) => {
-    const row = await ensureProduct(page, products.save);
+  test('increases a product quantity by two using the plus icon', async ({ page, testCart }) => {
+    const row = await seededProduct(page, { name: testCart.products[0].productName || testCart.products[0].name });
     await setQuantity(page, row, 1);
     await clickQuantity(page, row, 'up', 2);
     await clickQuantity(page, row, 'up', 3);
   });
 
-  test('decreases a product quantity by one using the minus icon', async ({ page }) => {
-    const row = await ensureProduct(page, products.save);
+  test('decreases a product quantity by one using the minus icon', async ({ page, testCart }) => {
+    const row = await seededProduct(page, { name: testCart.products[0].productName || testCart.products[0].name });
     await setQuantity(page, row, 3);
     await clickQuantity(page, row, 'down', 2);
   });
 
-  test('saves a product for later from the minus-at-one confirmation', async ({ page }) => {
-    const row = await ensureProduct(page, products.save);
+  test('saves a product for later from the minus-at-one confirmation', async ({ page, testCart }) => {
+    const row = await seededProduct(page, { name: testCart.products[0].productName || testCart.products[0].name });
     const dialog = await openMinusConfirmation(page, row);
     await dialog.getByRole('button', { name: /^save for later$/i }).click();
     await expect(dialog).toBeHidden();
@@ -243,8 +183,8 @@ test.describe('AllSaints cart quantity and item actions', () => {
     await expect(row).toHaveCount(0);
   });
 
-  test('removes a different product from the minus-at-one confirmation', async ({ page }) => {
-    const row = await ensureProduct(page, products.remove);
+  test('removes a different product from the minus-at-one confirmation', async ({ page, testCart }) => {
+    const row = await seededProduct(page, { name: testCart.products[1].productName || testCart.products[1].name });
     const dialog = await openMinusConfirmation(page, row);
     await dialog.getByRole('button', { name: /^remove$/i }).click();
     await expect(dialog).toBeHidden();
